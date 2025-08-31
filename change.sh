@@ -105,13 +105,9 @@ main() {
         printf "%s\n" "$CHANGE_METADATA"
       done
       ;;
-    sha256)
+    sha256 | sha512 | md5)
       shift
-      generate_sums sha256sum "$@"
-      ;;
-    sha512)
-      shift
-      generate_sums sha512sum "$@"
+      generate_sums "${1}sum" "$@"
       ;;
     *)
       echo "Invalid command: $1" >&2
