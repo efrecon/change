@@ -2,8 +2,56 @@
 
 set -eu
 
+: "${CHANGE_VERBOSE:=0}"
+
 # Use %U:%G:%A:%Y if ctime is not supported
 : "${CHANGE_METADATA:="%Z"}"
+
+usage() {
+  # This uses the comments behind the options to show the help. Not extremly
+  # correct, but effective and simple.
+  echo "$0 recursively compute directory signatures" && \
+    head -30 "$0" |
+    grep "[[:space:]].) #" |
+    sed 's/#//' |
+    sed -r 's/([a-z-])\)/-\1/'
+  printf \\nEnvironment:\\n
+  set | grep '^CHANGE_' | sed 's/^CHANGE_/    CHANGE_/g'
+  exit "${1:-0}"
+}
+
+while getopts "m:vh-" opt; do
+  case "$opt" in
+    m) # How to compute file metadata, default is %Z (ctime), run change.sh detect
+      CHANGE_METADATA="$OPTARG";;
+    -) # End of options, everything after are commands and args
+      break;;
+    v) # Turn on verbosity, will otherwise log on errors/warnings only
+      CHANGE_VERBOSE=$(( CHANGE_VERBOSE + 1 ));;
+    h) # Print help and exit
+      usage;;
+    ?)
+      usage 1;;
+  esac
+done
+shift $((OPTIND-1))
+
+# PML: Poor Man's Logging
+_log() {
+    printf '[%s] [%s] [%s] %s\n' \
+      "$(basename "$0")" \
+      "${2:-LOG}" \
+      "$(date +'%Y%m%d-%H%M%S')" \
+      "${1:-}" \
+      >&2
+}
+# shellcheck disable=SC2015 # We are fine, this is just to never fail
+trace() { [ "$CHANGE_VERBOSE" -ge "2" ] && _log "$1" DBG || true ; }
+# shellcheck disable=SC2015 # We are fine, this is just to never fail
+verbose() { [ "$CHANGE_VERBOSE" -ge "1" ] && _log "$1" NFO || true ; }
+warn() { _log "$1" WRN; }
+error() { _log "$1" ERR && exit 1; }
+
 
 ctime_support() {
   if [ -f "$1" ]; then
@@ -35,8 +83,7 @@ check_find_args() {
     "!")
       ;;
     *)
-      echo "Invalid find option: $1" >&2
-      exit 1
+      error "Invalid find option: $1"
       ;;
   esac
 
@@ -44,19 +91,17 @@ check_find_args() {
   for opt; do
     case "$opt" in
       -print*|-exec|-ok|-delete|-quit)
-        echo "$opt is not allowed as a find action" >&2
-        exit 1
+        error "$opt is not allowed as a find action"
         ;;
     esac
   done
 }
 
-idempotent_ls() {
+signature() {
   # Pickup path the directory, scream on error
   _dir=$1
   if ! [ -d "$_dir" ]; then
-    echo "Not a directory: $_dir" >&2
-    exit 1
+    error "Not a directory: $_dir"
   fi
   shift
 
@@ -69,13 +114,19 @@ idempotent_ls() {
 generate_dirsum() {
   sumbin=$1
   shift
-  idempotent_ls "$@" | "$sumbin" | awk '{print $1}'
+  signature "$@" | "$sumbin" | awk '{print $1}'
 }
 
 generate_sums() {
   sumbin=$1
-  paths=$2
-  shift 2
+  if [ "$#" -lt 2 ]; then
+    paths=.
+    shift 1
+  else
+    paths=$2
+    shift 2
+  fi
+
   if [ -z "$paths" ] || [ "$paths" = "-" ]; then
     while IFS= read -r path; do
       generate_dirsum "$sumbin" "$path" "$@"
@@ -87,8 +138,30 @@ generate_sums() {
   elif [ -d "$paths" ]; then
     generate_dirsum "$sumbin" "$paths" "$@"
   else
-    echo "$2 is not a file, nor a dir!" >&2
-    exit 1
+    error "$2 is not a file, nor a dir!"
+  fi
+}
+
+generate_sigs() {
+  if [ "$#" -eq 0 ]; then
+    paths=.
+  else
+    paths=$1
+    shift
+  fi
+
+  if [ -z "$paths" ] || [ "$paths" = "-" ]; then
+    while IFS= read -r path; do
+      signature "$path" "$@"
+    done
+  elif [ -f "$paths" ]; then
+    while IFS= read -r path; do
+      signature "$path" "$@"
+    done <"$paths"
+  elif [ -d "$paths" ]; then
+    signature "$paths" "$@"
+  else
+    error "$1 is not a file, nor a dir!"
   fi
 }
 
@@ -96,6 +169,9 @@ main() {
   case "$1" in
     detect)
       shift
+      if [ "$#" -eq 0 ]; then
+        error "detect needs at least one path"
+      fi
       for path; do
         if ctime_support "$path"; then
           CHANGE_METADATA="%Z"
@@ -106,25 +182,24 @@ main() {
       done
       ;;
     sha256 | sha512 | md5)
+      _sum=$1
       shift
-      generate_sums "${1}sum" "$@"
+      generate_sums "${_sum}sum" "$@"
+      ;;
+    sig*)
+      shift
+      generate_sigs "$@"
       ;;
     *)
-      echo "Invalid command: $1" >&2
-      exit 1
+      error "Invalid command: $1"
       ;;
   esac
 }
 
 if [ "$#" -eq 0 ]; then
   generate_dirsum sha256sum .
-  exit
-fi
-
-if [ "$#" -gt 0 ]; then
-  if [ -d "$1" ] || [ -f "$1" ] || [ "$1" = "-" ]; then
-    generate_sums sha256sum "$@"
-  else
-    main "$@"
-  fi
+elif [ -d "$1" ] || [ -f "$1" ] || [ "$1" = "-" ]; then
+  generate_sums sha256sum "$@"
+else
+  main "$@"
 fi
