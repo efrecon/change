@@ -22,7 +22,7 @@ usage() {
 
 while getopts "m:vh-" opt; do
   case "$opt" in
-    m) # How to compute file metadata, default is %Z (ctime), run change.sh detect
+    m) # How to compute file metadata, default is %Z (ctime), run change.sh compute
       CHANGE_METADATA="$OPTARG";;
     -) # End of options, everything after are commands and args
       break;;
@@ -165,12 +165,75 @@ generate_sigs() {
   fi
 }
 
+
+trigger() {
+  if [ "$#" -lt 2 ]; then
+    printf %s\\n "$1" >> "$CHANGE_UPDATE"
+    warn "Skipping malformed line: '$line'"
+    return 1
+  else
+    if ! [ -d "$1" ]; then
+      printf %s\\n "$*" >> "$CHANGE_UPDATE"
+      warn "Skipping non-directory: '$1'"
+      return 1
+    else
+      _oldsig=$2
+      _newsig=$(generate_dirsum sha256sum "$2")
+      printf "%s %s" "$1" "$_newsig" >> "$CHANGE_UPDATE"
+      if [ "$_oldsig" != "$_newsig" ]; then
+        if [ "$#" = 2 ]; then
+          printf %s\\n "$1"
+        elif [ "$#" -ge 3 ]; then
+          shift 2
+          printf "%s" "$*" >> "$CHANGE_UPDATE"
+          "$@" "$2"
+        fi
+      else
+        shift 2
+        printf "%s" "$*" >> "$CHANGE_UPDATE"
+        trace "Unchanged: $1"
+      fi
+      printf \\n >> "$CHANGE_UPDATE"
+    fi
+  fi
+
+}
+
+
+detect() {
+  if [ -f "$1" ]; then
+    verbose "Detecting changes in dirs pointed by $1"
+    CHANGE_UPDATE=$(mktemp)
+    while read -r line; do
+      # Skip empty lines and lines that start with a hashmark (#).
+      # The 'case' statement is a portable and efficient way to do this.
+      case "$line" in
+        "" | \#*)
+          printf %s\\n "$line" >> "$CHANGE_UPDATE"
+          continue
+          ;;
+      esac
+
+      # Use 'read' on the current line to leverage its robust parsing of quoted strings.
+      # The '-r' option prevents backslash interpretation.
+      # The 'set --' command is a useful trick to assign the parsed fields to positional parameters ($1, $2, $3).
+      set -- $line
+      trigger "$@" || true
+    done < "$1"
+    mv "$CHANGE_UPDATE" "$1"
+    rm -f "$CHANGE_UPDATE"
+  else
+    error "$1 is not a file!"
+  fi
+}
+
+
 main() {
   case "$1" in
-    detect)
+    compute)
       shift
       if [ "$#" -eq 0 ]; then
-        error "detect needs at least one path"
+        error "compute needs at least one path"
       fi
       for path; do
         if ctime_support "$path"; then
@@ -189,6 +252,15 @@ main() {
     sig*)
       shift
       generate_sigs "$@"
+      ;;
+    detect)
+      if [ "$#" -eq 0 ]; then
+        error "detect needs at least one path"
+      fi
+      shift
+      for path; do
+        detect "$path"
+      done
       ;;
     *)
       error "Invalid command: $1"
